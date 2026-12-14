@@ -1,10 +1,11 @@
 name: Sync Packages
 
-# 把既有 amd64-v3 的包取回来，只改文件名后在本地仓库重新发布：
+# 把既有 amd64-v3 的包取回来，改成 mcore 命名后在本地仓库重新发布：
 #   linux deb   →  mcore-linux-amd64-v3-<tag>.deb
-#   windows zip →  mcore-windows-amd64-v3-<tag>.zip
+#   windows zip →  mcore-windows-amd64-v3-<tag>.zip（包内 exe 同样改名）
 #
-# 本仓库不编译任何东西，二进制与包源逐字节一致（release 正文附 SHA256 便于核对）。
+# 本仓库不编译任何东西：deb 与包源逐字节一致，zip 因内层 exe 改名而重打包，
+# 但 exe 字节不变（release 正文附 SHA256 便于核对）。
 # 本仓库不是 fork，所以 schedule 能正常调度 —— fork 的定时任务默认被禁用。
 #
 # cron 避开整点：UTC 21:23 = 北京 05:23。每天查一次足够。
@@ -106,7 +107,35 @@ jobs:
           done
 
           mv -f "$D/$DEB" "$D/${DEB/mihomo-/mcore-}"
-          mv -f "$D/$ZIP" "$D/${ZIP/mihomo-/mcore-}"
+
+          # zip 只改外层名字是不够的：包内那个 exe 也带着原名
+          # （mihomo-windows-amd64-v3.exe → mcore-windows-amd64-v3.exe）。
+          # 做法是解出来改名再压回去，exe 本身逐字节不动，只改 zip 里的条目名。
+          W="$RUNNER_TEMP/unz"
+          rm -rf "$W"; mkdir -p "$W"
+          unzip -q "$D/$ZIP" -d "$W"
+
+          mapfile -t EXES < <(find "$W" -maxdepth 1 -type f -iname '*.exe')
+          [ "${#EXES[@]}" -eq 1 ] || { echo "::error::zip 内 exe 数量异常: ${#EXES[@]}"; ls -lR "$W"; exit 1; }
+          SRC="${EXES[0]}"
+          BASE="$(basename "$SRC")"
+          NEW="${BASE//mihomo/mcore}"
+          [ "$NEW" != "$BASE" ] || { echo "::error::zip 内 exe 名不含 mihomo: $BASE"; exit 1; }
+
+          SUM="$(sha256sum "$SRC" | cut -d' ' -f1)"
+          SZ="$(stat -c%s "$SRC")"
+          mv -f "$SRC" "$W/$NEW"
+
+          OUT="$D/${ZIP/mihomo-/mcore-}"
+          rm -f "$OUT"
+          ( cd "$W" && zip -q -9 -X "$OUT" "$NEW" )
+
+          # 断言三件事：条目名已改、没有原名残留、exe 字节与原包完全一致
+          LIST="$(unzip -Z1 "$OUT")"
+          [ "$LIST" = "$NEW" ] || { echo "::error::zip 内容异常: $LIST"; exit 1; }
+          [ "$(unzip -p "$OUT" "$NEW" | sha256sum | cut -d' ' -f1)" = "$SUM" ] \
+            || { echo "::error::重打包后 exe 与原件不一致"; exit 1; }
+          echo "zip 内 exe: $NEW  ${SZ}B  sha256=$SUM"
 
           ls -l "$D"
           echo "dir=$D" >> "$GITHUB_OUTPUT"
@@ -137,6 +166,8 @@ jobs:
             echo "|---|---|---|"
             row "$DEB"
             row "$ZIP"
+            echo ""
+            echo "Windows 的 zip 解压后是单个 \`mcore-windows-amd64-v3.exe\`，双击即用，无需安装。"
             echo ""
             echo '```bash'
             echo "sudo dpkg -i ${DEB}"
