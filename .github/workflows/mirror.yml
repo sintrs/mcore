@@ -167,8 +167,6 @@ jobs:
             row "$DEB"
             row "$ZIP"
             echo ""
-            echo "Windows 的 zip 解压后是单个 \`mcore-windows-amd64-v3.exe\`，双击即用，无需安装。"
-            echo ""
             echo '```bash'
             echo "sudo dpkg -i ${DEB}"
             echo '```'
